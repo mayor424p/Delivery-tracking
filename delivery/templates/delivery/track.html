@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="UTF-8">
+  <title>Track My Package</title>
+  <script src="https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.js"></script>
+  <link href="https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.css" rel="stylesheet" />
+
+  <style>
+    body{
+        margin: 0;
+        font-family: 'Segoe UI', sans-serif;
+        background: #f8f9fa;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+
+    }
+    #header {
+        padding: 12px 16px;
+        background: #1da1f2;
+        color: white;
+        font-size: 16px;
+        font-weight: bold;
+        text-align: center;
+    }
+
+    #statusBar {
+        padding: 10px 16px;
+        background: white;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    #status {
+        font-size: 15px;
+        font-weight: bold;
+        color: #444;
+    }
+
+    #eta {
+        font-size: 14px;
+        background: #f1f5f9;
+        padding: 4px 8px;
+        border-radius: 6px;
+    }
+    #map {
+        flex: 1;
+        width: 100%;
+        height: auto;
+    }
+    @media (max-width: 600px){
+        #header {
+            font-size: 14px;
+            padding: 10px;
+
+        }
+        #status{
+            font-size: 14px;
+
+        }
+        #eta {
+            font-size: 13px;
+            padding: 3px 6px;
+        }
+    }
+  </style>
+</head>
+<body>
+  <div id="header">📦 Track My Package</div>
+  <div id="statusBar">
+    <span id="status">Loading...</span>
+    <span id="eta">ETA: --</span>
+  </div>
+  <div id="map"></div>
+
+<script>
+/* ---------- CONFIG ---------- */
+mapboxgl.accessToken = "pk.eyJ1IjoiY29kZXJibGFjayIsImEiOiJjbWVxOWNocWUwc2dtMmpyMDcwNTdzMXo1In0.SKwXe86dnqFJMV0VHq_oxQ";
+
+/* ---------- STATE ---------- */
+let map;
+let riderMarker = null;
+let pickupMarker = null;
+let dropoffMarker = null;
+let pickupCoords = null;
+let dropoffCoords = null;
+let trackingId = null;
+let pollIntervalId = null;
+let animFrame = null;
+let lastRiderPos = null;
+let staticRouteCoords = null;
+
+let noDataCount = 0;
+let realDataReceived = false;
+let simAnimRunning = false;
+
+/* get tracking id safely from URL */
+(function() {
+  const parts = window.location.pathname.split("/").filter(Boolean);
+  trackingId = parts.length ? parts[parts.length - 1] : "";
+  console.log("Tracking ID:", trackingId);
+})();
+
+/* ---------- UTIL ---------- */
+function safeParseFloat(v) {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function setStatusText(s) {
+  document.getElementById("status").innerText = s;
+}
+
+/* animate marker */
+function animateToAsync(marker, from, to, durationMs = 700) {
+  return new Promise(resolve => {
+    if (!marker) return resolve();
+    if (!from || !to) {
+      marker.setLngLat(to || from);
+      return resolve();
+    }
+    const start = performance.now();
+    let rafId = null;
+    function step(now) {
+      const t = Math.min(1, (now - start) / durationMs);
+      const lng = from[0] + (to[0] - from[0]) * t;
+      const lat = from[1] + (to[1] - from[1]) * t;
+      marker.setLngLat([lng, lat]);
+      if (t < 1) {
+        rafId = requestAnimationFrame(step);
+      } else {
+        cancelAnimationFrame(rafId);
+        resolve();
+      }
+    }
+    rafId = requestAnimationFrame(step);
+  });
+}
+
+/* draw route */
+async function drawRoute(startLngLat, endLngLat, sourceId, layerId, color = "#1da1f2") {
+  try {
+    const url = `https://api.mapbox.com/directions/v5/mapbox/driving/${startLngLat[0]},${startLngLat[1]};${endLngLat[0]},${endLngLat[1]}?geometries=geojson&overview=full&access_token=${mapboxgl.accessToken}`;
+    const resp = await fetch(url);
+    const json = await resp.json();
+
+    if (!json || !json.routes || !json.routes.length) return null;
+
+    const routeObj = json.routes[0];
+    const geometry = routeObj.geometry;
+    const durationMin = Math.round(routeObj.duration / 60);
+    const distanceKm = (routeObj.distance / 1000).toFixed(1);
+    const geojson = { type: "Feature", properties: {}, geometry };
+
+    if (map.getSource(sourceId)) {
+      map.getSource(sourceId).setData(geojson);
+    } else {
+      map.addSource(sourceId, { type: "geojson", data: geojson });
+      map.addLayer({
+        id: layerId,
+        type: "line",
+        source: sourceId,
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": color, "line-width": 4, "line-opacity": 0.95 }
+      });
+    }
+
+    return { geometry, duration: durationMin, distance: distanceKm, raw: routeObj };
+  } catch (err) {
+    console.error("drawRoute error", err);
+    return null;
+  }
+}
+
+/* ---------- MAP & DATA ---------- */
+function initMap() {
+  map = new mapboxgl.Map({
+    container: "map",
+    style: "mapbox://styles/mapbox/streets-v12",
+    center: [7.495, 9.057],
+    zoom: 12
+  });
+
+  map.on("load", () => {
+    loadOrderAndSetup();
+  });
+}
+
+async function loadOrderAndSetup() {
+  if (!trackingId) {
+    setStatusText("No tracking ID provided");
+    return;
+  }
+
+  try {
+    const res = await fetch(`/api/order/${trackingId}/`);
+    if (!res.ok) {
+      setStatusText("Order not found");
+      return;
+    }
+    const data = await res.json();
+
+    const plng = safeParseFloat(data.pickup_lng);
+    const plat = safeParseFloat(data.pickup_lat);
+    const dlng = safeParseFloat(data.dropoff_lng);
+    const dlat = safeParseFloat(data.dropoff_lat);
+
+    if (plng === null || plat === null || dlng === null || dlat === null) {
+      setStatusText("Order has no coordinates");
+      return;
+    }
+
+    pickupCoords = [plng, plat];
+    dropoffCoords = [dlng, dlat];
+
+    if (!pickupMarker) {
+      pickupMarker = new mapboxgl.Marker({ color: "green" }).setLngLat(pickupCoords)
+        .setPopup(new mapboxgl.Popup().setHTML("<b>Pickup</b>")).addTo(map);
+    }
+    if (!dropoffMarker) {
+      dropoffMarker = new mapboxgl.Marker({ color: "red" }).setLngLat(dropoffCoords)
+        .setPopup(new mapboxgl.Popup().setHTML("<b>Dropoff</b>")).addTo(map);
+    }
+
+    const bounds = new mapboxgl.LngLatBounds();
+    bounds.extend(pickupCoords);
+    bounds.extend(dropoffCoords);
+    map.fitBounds(bounds, { padding: 80, maxZoom: 14 });
+
+    const staticRes = await drawRoute(pickupCoords, dropoffCoords, "static-route-src", "static-route-layer", "#ff7f50");
+    if (staticRes) {
+      staticRouteCoords = staticRes.geometry.coordinates;
+      document.getElementById("eta").innerText = `ETA: ${staticRes.duration} min • ${staticRes.distance} km`;
+    }
+
+    updateStatusUI(data.status);
+
+  } catch (err) {
+    setStatusText("Error loading order");
+  }
+}
+
+function updateStatusUI(status) {
+  if (status === "Awaiting Pickup" || status === "Registered") {
+    setStatusText("Awaiting Pickup 🚦");
+    document.getElementById("eta").innerText = "ETA: --";
+    realDataReceived = false;
+    noDataCount = 0;
+  } else if (status === "In Transit") {
+    setStatusText("In Transit 🚴‍♂️");
+    startPollingForLocation();
+  } else if (status === "Delivered") {
+    setStatusText("Delivered ✅");
+    stopPolling();
+    document.getElementById("eta").innerText = "ETA: --";
+  } else if (status === "Cancelled") {
+    setStatusText("Order Cancelled ❌");
+    stopPolling();
+    document.getElementById("eta").innerText = "ETA: --";
+  }
+}
+
+function startPollingForLocation() {
+  if (pollIntervalId) return;
+  noDataCount = 0;
+  realDataReceived = false;
+  fetchLatestLocationAndUpdate();
+  pollIntervalId = setInterval(fetchLatestLocationAndUpdate, 8000);
+}
+
+async function fetchLatestLocationAndUpdate() {
+  try {
+    const res = await fetch(`/api/location/${trackingId}/latest/`);
+    if (!res.ok) {
+      noDataCount++;
+      if (noDataCount > 1 && !simAnimRunning) simulateRouteAnimation();
+      return;
+    }
+    const data = await res.json();
+    if (!data || !Number.isFinite(+data.latitude) || !Number.isFinite(+data.longitude)) {
+      noDataCount++;
+      if (noDataCount > 1 && !simAnimRunning) simulateRouteAnimation();
+      return;
+    }
+
+    noDataCount = 0;
+    realDataReceived = true;
+    simAnimRunning = false;
+
+    const newPos = [parseFloat(data.longitude), parseFloat(data.latitude)];
+    if (!riderMarker) {
+      riderMarker = new mapboxgl.Marker({ color: "blue" })
+        .setLngLat(newPos)
+        .setPopup(new mapboxgl.Popup().setHTML("<b>Rider</b>"))
+        .addTo(map);
+      lastRiderPos = newPos;
+    } else {
+      await animateToAsync(riderMarker, lastRiderPos || newPos, newPos, 900);
+      lastRiderPos = newPos;
+    }
+
+    const liveRes = await drawRoute(newPos, dropoffCoords, "rider-route-src", "rider-route-layer", "#1da1f2");
+    if (liveRes) {
+      document.getElementById("eta").innerText = `ETA: ${liveRes.duration} min • ${liveRes.distance} km`;
+    }
+
+  } catch (err) {
+    console.error("fetchLatestLocationAndUpdate error", err);
+  }
+}
+
+async function simulateRouteAnimation() {
+  if (simAnimRunning) return;
+  if (!staticRouteCoords || !staticRouteCoords.length) return;
+
+  console.log(" No live data, starting route simulation...");
+  simAnimRunning = true;
+
+  const coords = staticRouteCoords;
+  const maxSteps = 500;
+  const step = Math.max(1, Math.floor(coords.length / maxSteps));
+
+  // estimate realistic speed based on ETA
+  const etaText = document.getElementById("eta").innerText;
+  let etaMinutes = parseFloat(etaText.split(" ")[1]) || 10;
+  etaMinutes = Math.min(etaMinutes, 5);
+
+  const totalMs = etaMinutes * 60 * 1000;
+  const durationPerSegment = totalMs / coords.length;
+
+  
+
+  if (!riderMarker) {
+    riderMarker = new mapboxgl.Marker({ color: "blue" })
+      .setLngLat(coords[0])
+      .setPopup(new mapboxgl.Popup().setHTML("<b>Rider (Simulated)</b>"))
+      .addTo(map);
+    lastRiderPos = coords[0];
+  }
+
+  for (let i = 0; i < coords.length - 1; i += step) {
+    if (!simAnimRunning || realDataReceived) break;
+    const from = lastRiderPos || coords[i];
+    const to = coords[Math.min(i + step, coords.length - 1)];
+    await animateToAsync(riderMarker, from, to, durationPerSegment * step);
+    lastRiderPos = to;
+    await new Promise(r => setTimeout(r, 10));
+  }
+
+  simAnimRunning = false;
+  console.log("Simulation finished or stopped.");
+}
+
+function stopPolling() {
+  if (pollIntervalId) {
+    clearInterval(pollIntervalId);
+    pollIntervalId = null;
+  }
+  simAnimRunning = false;
+  if (animFrame) {
+    cancelAnimationFrame(animFrame);
+    animFrame = null;
+  }
+}
+
+/* ---------- START ---------- */
+initMap();
+</script>
+</body>
+</html>

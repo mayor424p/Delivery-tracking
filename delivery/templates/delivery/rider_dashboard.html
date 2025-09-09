@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Rider Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script src="https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.js"></script>
+  <link href="https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.css" rel="stylesheet" />
+
+  <style>
+    :root {
+      --primary: #1da1f2;
+      --primary-hover: #0d8de1;
+      --success: #28a745;
+      --success-hover: #218838;
+      --danger: #dc3545;
+      --danger-hover: #c82333;
+      --bg: #f4f6f9;
+      --card-bg: #fff;
+      --text: #333;
+    }
+
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+
+    /* Top Control Bar */
+    #controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 16px;
+      background: var(--card-bg);
+      border-bottom: 1px solid #ddd;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.05);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    #controls input {
+      flex: 1;
+      padding: 10px 14px;
+      font-size: 14px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+      outline: none;
+    }
+    #controls input:focus {
+      border-color: var(--primary);
+    }
+
+    button {
+      padding: 10px 16px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s, transform 0.1s;
+    }
+    button:active {
+      transform: scale(0.97);
+    }
+
+    /* Button variants */
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-success { background: var(--success); color: #fff; }
+    .btn-success:hover { background: var(--success-hover); }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover { background: var(--danger-hover); }
+
+    #eta {
+      font-weight: 600;
+      font-size: 13px;
+      color: #444;
+      margin-left: auto;
+      padding: 5px 8px;
+      background: #eef2f6;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    /* Rider Actions */
+    #actions {
+      display: flex;
+      gap: 8px;
+      padding: 10px 16px;
+      background: var(--card-bg);
+      border-bottom: 1px solid #ddd;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+      position: sticky;
+      top: 56px;
+      z-index: 15;
+      overflow-x: auto;
+    }
+
+    /* Card for Order Details */
+    .card {
+      margin: 12px 16px;
+      background: var(--card-bg);
+      border-radius: 10px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.05);
+      overflow: hidden;
+    }
+    .card-header {
+      padding: 12px 16px;
+      font-weight: bold;
+      border-bottom: 1px solid #eee;
+      background: #fafafa;
+    }
+    .card-body {
+      padding: 12px 16px;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    /* Map */
+    #map {
+        flex: 1;
+      width: 100%;
+      min-height: 300px; /* leave room for header + card */
+    }
+
+    @media (max-width: 600px) {
+        #controls {
+            flex-wrap: wrap;
+            gap: 10px;
+
+        }
+        #controls input{
+            flex: 100%;
+            font-size: 13px;
+
+        }
+        #eta{
+            flex: 100%;
+            text-align: right;
+            font-size: 12px;
+
+        }
+
+        #actions {
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 6px;
+
+        }
+
+      button {
+        flex: 1;
+        font-size: 13px;
+        padding: 8px 12px;
+      }
+      .card{
+        margin: 10px;
+      }
+      .card-body {
+        font-size: 13px;
+      }
+    }
+
+    @media (max-width: 400px) {
+      #controls {
+        padding: 10px;
+      }
+      .card-body{
+        font-size: 12px;
+
+      }
+      #eta {
+        font-size: 11px;
+        
+      }
+      
+    }
+  </style>
+</head>
+<body>
+  <!-- Top Controls -->
+  <div id="controls">
+    <input id="trackingId" type="text" placeholder="Enter Tracking ID">
+    <button class="btn-primary" onclick="loadOrder()">Start</button>
+    <span id="eta">ETA: --</span>
+  </div>
+
+  <!-- Rider Actions -->
+  <div id="actions">
+    <button id="startBtn" class="btn-primary" onclick="updateStatus('in_transit')" disabled>Start Delivery</button>
+    <button id="completeBtn" class="btn-success" onclick="updateStatus('delivered')" disabled>Complete</button>
+    <button id="cancelBtn" class="btn-danger" onclick="updateStatus('cancelled')" disabled>Cancel</button>
+  </div>
+
+  <!-- Order Details -->
+
+
+  <!-- Map -->
+  <div id="map"></div>
+
+    <div class="card">
+    <div class="card-header">📝 Order Details</div>
+    <div class="card-body">
+      <p><strong>Receiver:</strong> <span id="receiver-name">--</span> (<span id="receiver-phone">--</span>)</p>
+      <p><strong>Sender:</strong> <span id="sender-name">--</span> (<span id="sender-phone">--</span>)</p>
+      <p><strong>Pickup:</strong> <span id="pickup-address">--</span></p>
+      <p><strong>Drop-off:</strong> <span id="dropoff-address">--</span></p>
+    </div>
+  </div>
+
+  <script>
+  mapboxgl.accessToken = "pk.eyJ1IjoiY29kZXJibGFjayIsImEiOiJjbWVxOWNocWUwc2dtMmpyMDcwNTdzMXo1In0.SKwXe86dnqFJMV0VHq_oxQ"; 
+
+  let map = new mapboxgl.Map({
+    container: "map",
+    style: "mapbox://styles/mapbox/streets-v12",
+    center: [7.495, 9.057], // Abuja default
+    zoom: 12
+  });
+
+  let riderMarker, pickupCoords, dropoffCoords, currentTrackingId;
+  let routeToPickup, routeToDropoff;
+  let animationFrame, currentIndex = 0;
+
+  // --------------------------
+  // LOAD ORDER
+  // --------------------------
+  async function loadOrder() {
+    const trackingId = document.getElementById("trackingId").value;
+    if (!trackingId) return alert("Enter a Tracking ID first!");
+    currentTrackingId = trackingId;
+
+    const res = await fetch(`/api/order/${trackingId}/`);
+    const data = await res.json();
+    if (data.error) return alert(data.error);
+
+    document.getElementById("receiver-name").textContent = data.receiver_name || "--";
+    document.getElementById("receiver-phone").textContent = data.receiver_phone || "--";
+    document.getElementById("sender-name").textContent = data.sender_name || "--";
+    document.getElementById("sender-phone").textContent = data.sender_phone || "--";
+    document.getElementById("pickup-address").textContent = data.pickup_address || "--";
+    document.getElementById("dropoff-address").textContent = data.dropoff_address || "--";
+
+    pickupCoords = [data.pickup_lng, data.pickup_lat];
+    dropoffCoords = [data.dropoff_lng, data.dropoff_lat];
+
+    new mapboxgl.Marker({ color: "green" })
+      .setLngLat(pickupCoords)
+      .setPopup(new mapboxgl.Popup().setHTML("<b>Pickup Location</b>"))
+      .addTo(map);
+
+    new mapboxgl.Marker({ color: "red" })
+      .setLngLat(dropoffCoords)
+      .setPopup(new mapboxgl.Popup().setHTML("<b>Dropoff Location</b>"))
+      .addTo(map);
+
+    document.getElementById("cancelBtn").disabled = false;
+    document.getElementById("startBtn").disabled = false;
+
+    startGpsTracking();
+  }
+
+  // --------------------------
+  // STATUS UPDATES
+  // --------------------------
+  async function updateStatus(newStatus) {
+    if (!currentTrackingId) return alert("No order loaded yet");
+
+    const statusMap = {
+      "awaiting": "Awaiting Pickup",
+      "in_transit": "In Transit",
+      "delivered": "Delivered",
+      "cancelled": "Cancelled"
+    };
+
+    const mappedStatus = statusMap[newStatus] || newStatus;
+
+    const res = await fetch(`/api/order/${currentTrackingId}/update-status/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tracking_id: currentTrackingId, status: mappedStatus })
+    });
+    const data = await res.json();
+    if (data.error) return alert(data.error);
+
+    alert("Status updated: " + newStatus);
+
+    if (newStatus === "in_transit") {
+      document.getElementById("startBtn").disabled = true;
+      document.getElementById("cancelBtn").disabled = true;
+      document.getElementById("completeBtn").disabled = false;
+
+      startAnimation(routeToDropoff, () => {
+        alert("Rider reached dropoff!");
+      });
+    }
+
+    if (newStatus === "delivered") {
+      document.getElementById("completeBtn").disabled = true;
+      stopAnimation();
+    }
+
+    if (newStatus === "cancelled") {
+      document.getElementById("startBtn").disabled = true;
+      document.getElementById("cancelBtn").disabled = true;
+      stopAnimation();
+    }
+  }
+
+  // --------------------------
+  // DRAW ROUTE
+  // --------------------------
+  async function drawRoute(start, end, routeId, color) {
+    const url = `https://api.mapbox.com/directions/v5/mapbox/driving/${start[0]},${start[1]};${end[0]},${end[1]}?geometries=geojson&access_token=${mapboxgl.accessToken}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if (!data.routes?.length) return null;
+
+    const route = data.routes[0].geometry;
+    const duration = Math.round(data.routes[0].duration / 60);
+    const distance = (data.routes[0].distance / 1000).toFixed(1);
+
+    if (routeId === "rider-to-pickup") {
+      document.getElementById("eta").innerText = `To Pickup: ${duration} min • ${distance} km`;
+    } else if (routeId === "pickup-to-dropoff") {
+      document.getElementById("eta").innerText = `To Dropoff: ${duration} min • ${distance} km`;
+    }
+
+    if (map.getSource(routeId)) {
+      map.getSource(routeId).setData({ type: "Feature", geometry: route });
+    } else {
+      map.addSource(routeId, { type: "geojson", data: { type: "Feature", geometry: route } });
+      map.addLayer({
+        id: routeId,
+        type: "line",
+        source: routeId,
+        paint: { "line-color": color, "line-width": 5 }
+      });
+    }
+
+    return route;
+  }
+
+  // --------------------------
+  // ANIMATION HANDLING
+  // --------------------------
+  function startAnimation(route, onFinish) {
+    if (!route) return;
+    currentIndex = 0;
+
+    function move() {
+      if (currentIndex < route.coordinates.length) {
+        let [lng, lat] = route.coordinates[currentIndex];
+        riderMarker.setLngLat([lng, lat]);
+        currentIndex++;
+        animationFrame = requestAnimationFrame(move);
+      } else {
+        stopAnimation();
+        if (onFinish) onFinish();
+      }
+    }
+    move();
+  }
+
+  function stopAnimation() {
+    if (animationFrame) {
+      cancelAnimationFrame(animationFrame);
+      animationFrame = null;
+    }
+  }
+
+  // --------------------------
+  // LIVE GPS TRACKING
+  // --------------------------
+  function startGpsTracking() {
+    if (!navigator.geolocation) {
+      alert("Geolocation not supported");
+      return;
+    }
+
+    navigator.geolocation.watchPosition(async (pos) => {
+      const lng = pos.coords.longitude;
+      const lat = pos.coords.latitude;
+
+      if (!riderMarker) {
+        riderMarker = new mapboxgl.Marker({ color: "blue" })
+          .setLngLat([lng, lat])
+          .setPopup(new mapboxgl.Popup().setHTML("<b>You</b>"))
+          .addTo(map);
+      } else {
+        riderMarker.setLngLat([lng, lat]);
+      }
+
+      // Draw routes only once
+      if (!routeToPickup) {
+        routeToPickup = await drawRoute([lng, lat], pickupCoords, "rider-to-pickup", "#1DA1F2");
+        routeToDropoff = await drawRoute(pickupCoords, dropoffCoords, "pickup-to-dropoff", "#ff0000");
+      }
+
+      // Send location to backend
+      if (currentTrackingId) {
+        fetch("/api/update-location/", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tracking_id: currentTrackingId,
+            latitude: lat,
+            longitude: lng
+          })
+        }).catch(err => console.error("Location send failed", err));
+      }
+    }, (err) => {
+      console.error("GPS error", err);
+      alert("Enable location services for tracking to work.");
+    }, { enableHighAccuracy: true });
+  }
+</script>
+
+</body>
+</html>
